@@ -1,0 +1,13 @@
+*.pyc
+__pycache__/
+build/
+dist/
+Release/
+*.exe
+logs/
+backups/
+.screenshots/
+config.json
+workrecordhub_index.db*
+undo_history.json
+.internal/

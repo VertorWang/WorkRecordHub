@@ -1,0 +1,295 @@
+WorkRecordHub WorkRecordHub - 项目需求与设计文档
+版本: v1.0.0
+日期: 2026-10-13
+技术栈: Python 3 + PySide6
+
+1. 项目背景
+1.1 现有工具
+原工具为纯命令行 Python 脚本 (workRecord.py)，通过命令行参数触发不同功能，依赖 VBS + 快捷方式部署到 Windows 开始菜单。每次操作需要点击对应快捷方式，配置项（编辑器路径、存储路径等）硬编码在脚本中，换电脑需手动修改。
+
+1.2 改造目标
+将命令行工具升级为 系统托盘驻留应用（类 Snipaste 体验），具备以下核心目标:
+
+托盘驻留，右键菜单一键操作
+可配置界面（编辑器、路径、语言等）
+开机自启
+在线更新检查
+中英文双语支持
+打包为单文件 exe，无需安装 Python 环境
+2. 功能需求
+2.1 笔记创建（6 种类型）
+类型	命令	文件命名规则	说明
+日报	daily	{YYYY-MM-DD}-W{周数}-D{星期}.md	每日一份
+周报	weekly	{本周五日期}-W{周数}.md	自动汇总本周日报
+会议记录	meeting	Meeting-{YYYYMMDD-HHmmss}.md	按时间戳命名
+Bug 记录	bug	Bug-{YYYYMMDD-HHmmss}.md	按时间戳命名
+项目记录	project	Project-{YYYYMMDD}.md	按日期命名
+任务记录	task	{本周五日期}-W{周数}-Task.md	以周为周期，自动继承未完成任务
+2.2 周报操作
+汇总: 自动收集本周所有日报内容，写入周报的 ## Daily Summary 章节（旧 AUTO 标记自动迁移）
+手动编辑: 用户在 ## Manual Notes 区域手动编写内容
+发布: 提取 Manual Notes 内容，生成正式周报文件到独立目录，可选 Git 自动提交
+2.3 文件合并
+弹出文件选择对话框（多选）
+按文件名中的日期自动排序
+合并输出到 Merge 目录
+2.4 任务记录 - 周继承机制
+Task 文件以周为周期管理，创建时自动从上周 Task 文件中继承未完成任务:
+
+继承规则:
+
+✅ 已完成 和 ❌ 已取消 → 不继承
+⏳ 待处理 / 🔵 进行中 / ⏸ 暂缓 / 🔴 阻塞 → 继承到本周
+继承后补足空行到 20 行
+Task 文件格式:
+
+### 2026-10-16-W41-Task
+
+- 任务状态对照表
+
+| Task | DeadLine | 完成度 | 备注 |
+| --- | :---: | :---: | --- |
+| 某任务名称 | 2026-10-30 | ⏳ | |
+2.5 系统功能
+功能	说明
+系统托盘驻留	启动后最小化到系统托盘，不占用任务栏
+hover 提示	鼠标悬停显示版本号 + 今日已创建文件数
+右键菜单	包含所有操作入口（12 项）
+开机自启	写 Windows 注册表 HKCU Run
+在线更新	对比远程 version.json，有更新弹窗提示并跳转下载链接
+单实例保护	QSharedMemory 防止多开
+托盘通知	操作成功/失败时弹出系统通知
+3. 配置系统
+3.1 配置界面（5 Tab 独立窗口）
+Tab 1 - 常规 (General):
+
+配置项	类型	默认值
+开机自启	checkbox	false
+最小化到托盘	checkbox	true
+启动时检查更新	checkbox	true
+Tab 2 - 编辑器 (Editor):
+
+配置项	类型	默认值
+编辑器路径	文件选择 + 文本框	D:\Program Files\Typora\Typora.exe
+文件创建后自动打开	checkbox	true
+Tab 3 - 存储路径 (Paths):
+
+配置项	默认值
+笔记根目录	E:\Docuement\Note\WorkRecordHub
+周报输出目录	E:\Docuement\Note\周报
+合并输出目录	E:\Docuement\Note\WorkRecordHub\Merge
+Git 仓库路径	E:\Docuement\Note
+各子目录名	Daily / Weekly / Meeting / Bug / Project / Task / Merge
+Tab 4 - 语言 (Language):
+
+配置项	可选值
+界面语言	中文 / English
+Tab 5 - Git:
+
+配置项	类型	默认值
+启用 Git 自动提交	checkbox	false
+提交信息模板	文本框	Update weekly report {date}
+3.2 配置存储
+格式: JSON 文件 (config.json)
+位置: 与 exe 同目录（便携设计，换电脑直接复制整个文件夹）
+首次运行: 无 config.json 时从硬编码默认值生成
+配置 JSON 结构:
+
+{
+  "general": {
+    "auto_start": false,
+    "minimize_to_tray": true,
+    "check_update_on_start": true
+  },
+  "editor": {
+    "path": "<编辑器安装路径>\\Typora.exe",
+    "auto_open": true
+  },
+  "paths": {
+    "base": "<笔记根目录>",
+    "report_base": "<笔记根目录>\\周报",
+    "merge_base": "<笔记根目录>\\Merge",
+    "git_repo": "<笔记根目录>",
+    "subdirs": {
+      "daily": "Daily",
+      "weekly": "Weekly",
+      "meeting": "Meeting",
+      "bug": "Bug",
+      "project": "Project",
+      "task": "Task",
+      "merge": "Merge"
+    }
+  },
+  "language": "zh_CN",
+  "git": {
+    "enabled": false,
+    "commit_template": "Update weekly report {date}"
+  },
+  "author": "<姓名>"
+}
+4. 架构设计
+4.1 方案选型
+采用 方案 A: 单进程 PySide6 App。所有功能集中在一个 Qt 进程中，托盘图标为主入口，右键菜单触发各槽函数。每个操作（创建文件、打开编辑器）都是毫秒级 I/O，无需多进程隔离。
+
+4.2 架构图
+┌─────────────────────────────────────────────────┐
+│           WorkRecordHubTrayApp (PySide6)           │
+│                                                 │
+│  ┌──────────┐  ┌──────────┐  ┌───────────────┐ │
+│  │ TrayIcon │  │ConfigWin │  │  CoreLogic    │ │
+│  │(QSystem  │  │(QDialog) │  │  (业务函数)   │ │
+│  │TrayIcon) │  │  5 Tabs  │  │               │ │
+│  └────┬─────┘  └────┬─────┘  └──────┬────────┘ │
+│       │              │               │          │
+│       └── signals ───┘               │          │
+│                     │                │          │
+│                ┌────┴────┐    ┌──────┴───────┐  │
+│                │Settings │    │    i18n      │  │
+│                │(JSON)   │    │  (JSON双语)  │  │
+│                └─────────┘    └──────────────┘  │
+└─────────────────────────────────────────────────┘
+数据流: 用户右键菜单 → 信号槽 → CoreLogic 函数 → 文件 I/O → subprocess 打开编辑器 → 立即返回
+
+4.3 目录结构
+WorkRecordHub/
+├── main.py                  # 入口，单实例保护，启动更新检查
+├── version.py               # 版本号定义
+├── requirements.txt         # 依赖清单
+├── build.spec               # PyInstaller 打包配置
+├── installer.iss            # Inno Setup 安装包脚本
+├── config/
+│   ├── __init__.py
+│   ├── settings.py          # AppSettings 配置管理
+│   └── i18n.py              # I18n 多语言管理器
+├── core/
+│   ├── __init__.py
+│   ├── note_ops.py          # 6 种笔记创建 + Task 周继承
+│   ├── weekly_ops.py        # 周报汇总 / 发布
+│   ├── ai_weekly.py         # AI 周报生成（OpenAI 兼容接口）
+│   ├── merge_ops.py         # 文件合并
+│   ├── git_ops.py           # Git add / commit / push
+│   └── updater.py           # 在线更新检查
+├── data/
+│   └── index_db.py          # 本地索引库
+├── services/
+│   ├── task_service.py      # 任务数据服务
+│   └── reminder_service.py  # 提醒服务
+├── ui/
+│   ├── __init__.py
+│   ├── shell.py             # 主窗口：导航 + 页面栈
+│   ├── tray.py              # QSystemTrayIcon 子类，右键菜单
+│   ├── theme.py             # 主题与 QSS
+│   ├── icons.py             # 统一图标（应用图标 + 线性图标）
+│   ├── components.py        # Card / PageHeader / Toast
+│   ├── quick_add.py         # 快速添加窗口
+│   ├── pages/               # 8 个功能页
+│   └── dialogs/             # 各业务对话框与设置面板
+├── docs/                    # 需求、架构、打包与提示词文档
+└── resources/
+    ├── icon.ico             # 应用图标（EXE / 安装包）
+    ├── changelog.json       # 版本更新日志
+    └── locales/
+        ├── zh_CN.json       # 中文文本
+        └── en_US.json       # 英文文本
+4.4 模块职责
+模块	职责	关键接口
+main.py	入口，QSharedMemory 防多开，创建 App 和 TrayIcon	main()
+ui/tray.py	托盘图标、hover 提示、右键菜单、操作调度	TrayIcon(QSystemTrayIcon)
+ui/shell.py	主窗口导航、页面按需加载、跨页刷新	MainWindow(QMainWindow)
+ui/dialogs/settings_panel.py	设置面板（常规 / 编辑器 / 路径 / 语言 / AI / Git），开机自启注册表	SettingsPanel(QWidget)
+ui/dialogs/*.py	任务、知识、周报、搜索、Git 同步、更新、关于对话框	open_* / *Dialog
+ui/pages/*.py	今日、任务、提醒、日历、知识、搜索、统计、发布页	各 *Page(QWidget)
+settings.py	JSON 配置读写，点分隔路径访问，默认值合并	AppSettings.get() / .set() / .save()
+i18n.py	加载 locale JSON，tr(key, **kwargs) 翻译	I18n.tr() / .reload()
+note_ops.py	创建 6 种笔记文件，Task 自动继承未完成任务	create_note() / _extract_pending_tasks()
+weekly_ops.py	日报汇总到 Daily Summary，Manual Notes 编辑与提取发布	create_or_update_weekly() / set_manual_notes() / publish_weekly()
+ai_weekly.py	调用 OpenAI 兼容接口生成周报正文，错误分类与 Key 脱敏	generate_weekly_report()
+merge_ops.py	多选文件按日期排序后合并	merge_files()
+git_ops.py	封装 git add / commit / push	git_commit_push()
+updater.py	HTTP 对比远程 version.json	check_update() → (has_update, ver, changelog, url)
+5. 右键菜单设计
+┌──────────────────────────────┐
+│  📝 新建日报           Ctrl+D │
+│  📊 新建/更新周报      Ctrl+W │
+│  📋 新建会议记录              │
+│  🐛 新建 Bug 记录             │
+│  📁 新建项目记录              │
+│  ✅ 新建任务记录              │
+│  ──────────────────────      │
+│  📤 发布周报                 │
+│  🔀 合并文件                 │
+│  ──────────────────────      │
+│  🔄 检查更新                 │
+│  ⚙️ 设置...                 │
+│  ──────────────────────      │
+│  ❌ 退出                     │
+└──────────────────────────────┘
+hover 提示: WorkRecordHub v1.0.0 | 今日已创建 X 个文件
+
+6. 在线更新机制
+本地 version.json:
+
+{
+  "version": "1.0.0",
+  "build_date": "2026-10-13"
+}
+远程 version.json（托管在 GitHub Release 或自建服务器）:
+
+{
+  "version": "1.1.0",
+  "download_url": "https://github.com/xxx/WorkRecordHub/releases/download/v1.1.0/WorkRecordHub.exe",
+  "changelog": "- 新增 XXX 功能\n- 修复 XXX 问题"
+}
+流程:
+
+启动时（或手动点击"检查更新"）HTTP GET 远程 version.json
+使用 packaging.version.Version 对比版本号
+有更新 → 弹 QMessageBox 显示 changelog + "是否下载"按钮
+点击"是" → webbrowser.open() 跳转下载链接
+7. 国际化方案
+所有 UI 文本通过 i18n.tr(key) 获取
+locale 文件为 JSON 格式，放在 resources/locales/ 下
+支持 {key} 格式化参数，如 tr("updater.new_version", version="1.1.0")
+切换语言后保存配置，重启生效
+中英文各 63 个 key，完全对齐
+8. 打包方案
+工具: PyInstaller
+模式: 单文件 (--onefile) + 无控制台窗口 (--windowed)
+命令:
+
+pyinstaller build.spec
+产物: dist/WorkRecordHub.exe
+
+打包资源:
+
+资源	打包路径
+resources/locales/*.json	resources/locales/
+resources/icon.ico	resources/
+resources/icon.png	resources/
+排除模块: tkinter, matplotlib, numpy, scipy, pandas, PIL（减小体积）
+
+配置文件不打入包: config.json 和 version.json 放在 exe 同级目录，用户可编辑
+
+9. 关键设计决策
+决策	选择	理由
+UI 框架	PySide6	系统托盘原生支持，功能全面
+单进程 vs 多进程	单进程	操作都是毫秒级 I/O，无需隔离
+配置存储	JSON 文件	便携，换电脑直接复制文件夹
+编辑器打开方式	subprocess.Popen 非阻塞	和原工具行为一致，不等待编辑器关闭
+开机自启	Windows 注册表 HKCU Run	比 Startup 文件夹快捷方式更干净
+在线更新	检查版本 + 跳转下载链接	实现简单，用户手动下载安装即可
+单实例保护	QSharedMemory	Qt 原生方案，跨平台兼容
+错误通知	托盘气泡通知	不弹对话框，不打断用户操作
+10. 运行与部署
+开发环境运行
+pip install PySide6 packaging
+python main.py
+打包为 exe
+pip install pyinstaller
+pyinstaller build.spec
+部署到用户电脑
+将 dist/WorkRecordHub.exe 复制到目标目录
+同目录放 config.json（可手动编辑）和 version.json
+放一个 icon.ico 到 resources/ 目录（没有则用系统默认图标）
+双击运行，托盘驻留
+如需开机自启，在设置中勾选

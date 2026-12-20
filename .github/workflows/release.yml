@@ -1,0 +1,108 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: 校验版本一致性
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $py = (Select-String -Path version.py -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $iss = (Select-String -Path installer.iss -Pattern '#define MyAppVersion "([^"]+)"').Matches[0].Groups[1].Value
+          $chg = (Get-Content resources/changelog.json -Raw | ConvertFrom-Json).versions[0].version
+          Write-Host "tag=$tag version.py=$py installer.iss=$iss changelog=$chg"
+          if ($tag -ne $py) { throw "tag ($tag) 与 version.py ($py) 不一致" }
+          if ($tag -ne $iss) { throw "tag ($tag) 与 installer.iss ($iss) 不一致" }
+          if ($tag -ne $chg) { throw "tag ($tag) 与 changelog.json 首条 ($chg) 不一致" }
+
+      - name: 编译检查
+        run: python -m compileall -q main.py version.py ui config core data services
+
+      - name: 打包 EXE
+        run: pyinstaller --noconfirm build.spec
+
+      - name: 安装 Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: 生成安装包
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = "C:\Program Files\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) { throw "未找到 ISCC.exe" }
+          & $iscc "installer.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup 编译失败: $LASTEXITCODE" }
+
+      - name: 生成 version.json 与校验和
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $exe = Get-ChildItem dist/WorkRecordHubSetup-*.exe | Select-Object -First 1
+          if (-not $exe) { throw "未找到安装包" }
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          $url = "https://github.com/${{ github.repository }}/releases/download/v$tag/$($exe.Name)"
+          $entry = (Get-Content resources/changelog.json -Raw | ConvertFrom-Json).versions[0]
+          $notes = ($entry.changes | ForEach-Object { "- " + $_.text }) -join "`n"
+          $meta = [ordered]@{
+            version      = $tag
+            download_url = $url
+            changelog    = ($entry.title + "`n" + $notes)
+            sha256       = $hash
+            size         = $exe.Length
+          }
+          $meta | ConvertTo-Json -Depth 4 | Set-Content -Path dist/version.json -Encoding utf8
+          "$hash  $($exe.Name)" | Set-Content -Path dist/SHA256SUMS.txt -Encoding utf8
+          $entry.title + "`n`n" + $notes | Set-Content -Path dist/release-notes.md -Encoding utf8
+          Get-Content dist/version.json
+
+      - name: 上传 Release 附件
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.ref_name }}
+          body_path: dist/release-notes.md
+          files: |
+            dist/WorkRecordHubSetup-*.exe
+            dist/version.json
+            dist/SHA256SUMS.txt
+          fail_on_unmatched_files: true
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ github.ref_name }}
+          path: |
+            dist/WorkRecordHubSetup-*.exe
+            dist/version.json
+            dist/SHA256SUMS.txt
+          retention-days: 14
