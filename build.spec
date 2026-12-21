@@ -116,7 +116,7 @@ a = Analysis(
         'ui.pages.today', 'ui.pages.tasks', 'ui.pages.settings',
         'ui.pages.reminders', 'ui.pages.search', 'ui.pages.knowledge',
         'ui.pages.stats', 'ui.pages.calendar', 'ui.pages.publish',
-        'ui.pages.placeholder',
+        'ui.pages.toolbox', 'ui.pages.placeholder',
         'PySide6.QtSvg',
     ],
     hookspath=[],

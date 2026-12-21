@@ -21,6 +21,7 @@ _NAV = [
     ("search", "search", "ui.nav.search"),
     ("stats", "stats", "ui.nav.stats"),
     ("publish", "publish", "ui.nav.publish"),
+    ("toolbox", "toolbox", "ui.nav.toolbox"),
 ]
 
 _LABEL_KEYS = {key: label_key for key, _icon, label_key in _NAV}
@@ -193,6 +194,9 @@ class MainWindow(QMainWindow):
         if key == "publish":
             from ui.pages.publish import PublishPage
             return PublishPage()
+        if key == "toolbox":
+            from ui.pages.toolbox import ToolboxPage
+            return ToolboxPage()
         from ui.pages.placeholder import PlaceholderPage
         return None
 
