@@ -58,21 +58,39 @@ def _build_matcher(mode: str, pattern: str):
 
 
 def collect_files(root: str, mode: str = "extension", pattern: str = "",
-                  recursive: bool = True) -> list:
-    """按匹配规则扫描文件夹，返回排序后的文件绝对路径列表。"""
+                  recursive: bool = True, excluded=None) -> list:
+    """按匹配规则扫描文件夹，返回排序后的文件绝对路径列表。
+
+    excluded 为不参与清理的文件或文件夹绝对路径集合，命中文件夹时跳过整棵子树。
+    """
     if not root or not os.path.isdir(root):
         raise ValueError("folder not found")
     matcher = _build_matcher(mode, pattern)
+    excluded_keys = {
+        os.path.normcase(os.path.abspath(p)) for p in (excluded or ()) if p
+    }
+    if os.path.normcase(os.path.abspath(root)) in excluded_keys:
+        return []
     paths = []
     if recursive:
         for current, dirs, files in os.walk(root):
             dirs.sort()
+            dirs[:] = [
+                d for d in dirs
+                if os.path.normcase(os.path.abspath(os.path.join(current, d)))
+                not in excluded_keys
+            ]
             for name in sorted(files):
+                full = os.path.join(current, name)
+                if os.path.normcase(os.path.abspath(full)) in excluded_keys:
+                    continue
                 if matcher(name):
-                    paths.append(os.path.join(current, name))
+                    paths.append(full)
     else:
         for name in sorted(os.listdir(root)):
             full = os.path.join(root, name)
+            if os.path.normcase(os.path.abspath(full)) in excluded_keys:
+                continue
             if os.path.isfile(full) and matcher(name):
                 paths.append(full)
     return paths

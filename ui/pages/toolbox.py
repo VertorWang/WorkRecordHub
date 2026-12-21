@@ -6,10 +6,10 @@ from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox,
-    QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
-    QPushButton, QScrollArea, QStackedWidget, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+    QPlainTextEdit, QPushButton, QScrollArea, QStackedWidget, QTableWidget,
+    QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from config.i18n import I18n
@@ -40,6 +40,184 @@ def _format_size(size: int) -> str:
     return f"{size} B"
 
 
+class _ExcludeDialog(QDialog):
+    """文件树勾选对话框：取消勾选的文件或文件夹不参与清理，默认全选。"""
+
+    def __init__(self, root: str, candidates: list, excluded, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(I18n.tr("toolbox.clean.exclude_title"))
+        self.resize(560, 460)
+        self._root = root
+        self._updating = False
+        self._excluded_keys = {
+            os.path.normcase(os.path.abspath(p)) for p in (excluded or ()) if p
+        }
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
+        hint = QLabel(I18n.tr("toolbox.clean.exclude_hint"))
+        hint.setObjectName("Muted")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.setColumnCount(1)
+        self.tree.setMinimumHeight(260)
+        self.tree.itemChanged.connect(self._on_item_changed)
+        layout.addWidget(self.tree, 1)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        select_all = QPushButton(I18n.tr("toolbox.clean.exclude_select_all"))
+        select_all.clicked.connect(lambda: self._set_all(Qt.Checked))
+        buttons.addWidget(select_all)
+        select_none = QPushButton(I18n.tr("toolbox.clean.exclude_select_none"))
+        select_none.clicked.connect(lambda: self._set_all(Qt.Unchecked))
+        buttons.addWidget(select_none)
+        buttons.addStretch()
+        cancel = QPushButton(I18n.tr("config.button.cancel"))
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+        ok = QPushButton(I18n.tr("toolbox.clean.exclude_ok"))
+        ok.setProperty("role", "primary")
+        ok.setDefault(True)
+        ok.clicked.connect(self.accept)
+        buttons.addWidget(ok)
+        layout.addLayout(buttons)
+
+        self._build_tree(candidates)
+
+    def _is_excluded(self, path: str) -> bool:
+        current = os.path.abspath(path)
+        root_abs = os.path.abspath(self._root)
+        while True:
+            if os.path.normcase(current) in self._excluded_keys:
+                return True
+            if os.path.normcase(current) == os.path.normcase(root_abs):
+                break
+            parent = os.path.dirname(current)
+            if parent == current:
+                break
+            current = parent
+        return False
+
+    def _build_tree(self, candidates: list):
+        self.tree.blockSignals(True)
+        root_item = QTreeWidgetItem([self._root])
+        root_item.setData(0, Qt.UserRole, os.path.abspath(self._root))
+        root_item.setFlags(root_item.flags() | Qt.ItemIsUserCheckable)
+        root_item.setCheckState(0, Qt.Checked)
+        self.tree.addTopLevelItem(root_item)
+
+        folder_items = {}
+        for path in sorted(candidates):
+            rel = os.path.relpath(path, self._root)
+            parts = rel.split(os.sep)
+            parent_item = root_item
+            current_rel = ""
+            for part in parts[:-1]:
+                current_rel = (
+                    os.path.join(current_rel, part) if current_rel else part
+                )
+                if current_rel not in folder_items:
+                    folder_item = QTreeWidgetItem([part])
+                    folder_item.setData(
+                        0, Qt.UserRole, os.path.join(self._root, current_rel)
+                    )
+                    folder_item.setFlags(
+                        folder_item.flags() | Qt.ItemIsUserCheckable
+                    )
+                    folder_item.setCheckState(0, Qt.Checked)
+                    parent_item.addChild(folder_item)
+                    folder_items[current_rel] = folder_item
+                parent_item = folder_items[current_rel]
+            file_item = QTreeWidgetItem([parts[-1]])
+            file_item.setData(0, Qt.UserRole, path)
+            file_item.setFlags(file_item.flags() | Qt.ItemIsUserCheckable)
+            file_item.setCheckState(
+                0, Qt.Unchecked if self._is_excluded(path) else Qt.Checked
+            )
+            parent_item.addChild(file_item)
+
+        self._refresh_states(root_item)
+        if len(candidates) <= 200:
+            self.tree.expandAll()
+        else:
+            self.tree.expandToDepth(1)
+        self.tree.blockSignals(False)
+
+    def _refresh_states(self, item):
+        if item.childCount() == 0:
+            return
+        states = set()
+        for i in range(item.childCount()):
+            child = item.child(i)
+            self._refresh_states(child)
+            states.add(child.checkState(0))
+        if states == {Qt.Checked}:
+            item.setCheckState(0, Qt.Checked)
+        elif states == {Qt.Unchecked}:
+            item.setCheckState(0, Qt.Unchecked)
+        else:
+            item.setCheckState(0, Qt.PartiallyChecked)
+
+    def _set_subtree(self, item, state):
+        item.setCheckState(0, state)
+        for i in range(item.childCount()):
+            self._set_subtree(item.child(i), state)
+
+    def _on_item_changed(self, item, _column):
+        if self._updating:
+            return
+        self._updating = True
+        state = item.checkState(0)
+        if state == Qt.PartiallyChecked:
+            state = Qt.Checked
+            item.setCheckState(0, state)
+        self._set_subtree(item, state)
+        parent = item.parent()
+        while parent is not None:
+            states = {
+                parent.child(i).checkState(0)
+                for i in range(parent.childCount())
+            }
+            if states == {Qt.Checked}:
+                parent.setCheckState(0, Qt.Checked)
+            elif states == {Qt.Unchecked}:
+                parent.setCheckState(0, Qt.Unchecked)
+            else:
+                parent.setCheckState(0, Qt.PartiallyChecked)
+            parent = parent.parent()
+        self._updating = False
+
+    def _set_all(self, state):
+        root = self.tree.topLevelItem(0)
+        if root is None:
+            return
+        self._updating = True
+        self._set_subtree(root, state)
+        self._updating = False
+
+    def excluded_paths(self) -> list:
+        result = []
+
+        def walk(item):
+            if item.checkState(0) == Qt.Unchecked:
+                path = item.data(0, Qt.UserRole)
+                if path:
+                    result.append(path)
+                return
+            for i in range(item.childCount()):
+                walk(item.child(i))
+
+        root = self.tree.topLevelItem(0)
+        if root is not None:
+            walk(root)
+        return result
+
+
 class _CleanWorker(QThread):
     """后台扫描并（可选）清理文件，避免阻塞界面。"""
 
@@ -49,7 +227,7 @@ class _CleanWorker(QThread):
 
     def __init__(self, root: str, mode: str, pattern: str, recursive: bool,
                  strip_trailing: bool, replace_tabs: bool, tab_width: int,
-                 write: bool):
+                 write: bool, excluded=None):
         super().__init__()
         self._root = root
         self._mode = mode
@@ -59,11 +237,13 @@ class _CleanWorker(QThread):
         self._replace_tabs = replace_tabs
         self._tab_width = tab_width
         self._write = write
+        self._excluded = list(excluded or ())
 
     def run(self):
         try:
             paths = toolbox_ops.collect_files(
-                self._root, self._mode, self._pattern, self._recursive
+                self._root, self._mode, self._pattern, self._recursive,
+                excluded=self._excluded,
             )
             results = toolbox_ops.clean_files(
                 paths,
@@ -108,6 +288,7 @@ class _CleanTab(QWidget):
         self._worker = None
         self._phase = ""
         self._pending = None
+        self._excluded = set()
         self._build_ui()
 
     def _build_ui(self):
@@ -150,8 +331,23 @@ class _CleanTab(QWidget):
         self.recursive_chk = QCheckBox(I18n.tr("toolbox.clean.recursive"))
         self.recursive_chk.setChecked(True)
         grid.addWidget(self.recursive_chk, 3, 1)
+
+        grid.addWidget(QLabel(I18n.tr("toolbox.clean.exclude")), 4, 0)
+        exclude_row = QHBoxLayout()
+        exclude_row.setSpacing(8)
+        self.exclude_btn = QPushButton(I18n.tr("toolbox.clean.exclude_button"))
+        self.exclude_btn.setMinimumHeight(32)
+        self.exclude_btn.clicked.connect(self._choose_exclusions)
+        exclude_row.addWidget(self.exclude_btn)
+        self.exclude_label = QLabel()
+        self.exclude_label.setObjectName("Muted")
+        exclude_row.addWidget(self.exclude_label, 1)
+        grid.addLayout(exclude_row, 4, 1, 1, 2)
         target.body.addLayout(grid)
         root.addWidget(target)
+
+        self.folder_edit.textChanged.connect(self._on_folder_text_changed)
+        self._update_excluded_label()
 
         options = Card(I18n.tr("toolbox.clean.options_title"))
         options.body.setSpacing(10)
@@ -226,7 +422,20 @@ class _CleanTab(QWidget):
     def _on_replace_toggled(self, checked: bool):
         self.tab_width_combo.setEnabled(checked)
 
-    def _collect_options(self):
+    def _on_folder_text_changed(self, _text: str):
+        if self._excluded:
+            self._excluded.clear()
+        self._update_excluded_label()
+
+    def _update_excluded_label(self):
+        if self._excluded:
+            self.exclude_label.setText(
+                I18n.tr("toolbox.clean.excluded_count", count=len(self._excluded))
+            )
+        else:
+            self.exclude_label.setText(I18n.tr("toolbox.clean.excluded_none"))
+
+    def _target_options(self):
         folder = self.folder_edit.text().strip()
         if not folder or not os.path.isdir(folder):
             self._warn(I18n.tr("toolbox.clean.folder_required"))
@@ -245,20 +454,57 @@ class _CleanTab(QWidget):
             except ValueError:
                 self._warn(I18n.tr("toolbox.clean.pattern_required"))
                 return None
+        return {
+            "root": folder,
+            "mode": mode,
+            "pattern": pattern,
+            "recursive": self.recursive_chk.isChecked(),
+        }
+
+    def _collect_options(self):
+        target = self._target_options()
+        if target is None:
+            return None
         strip_trailing = self.strip_chk.isChecked()
         replace_tabs = self.replace_chk.isChecked()
         if not strip_trailing and not replace_tabs:
             self._warn(I18n.tr("toolbox.clean.option_required"))
             return None
         return {
-            "root": folder,
-            "mode": mode,
-            "pattern": pattern,
-            "recursive": self.recursive_chk.isChecked(),
+            **target,
             "strip_trailing": strip_trailing,
             "replace_tabs": replace_tabs,
             "tab_width": self.tab_width_combo.currentData(),
+            "excluded": sorted(self._excluded),
         }
+
+    def _choose_exclusions(self):
+        target = self._target_options()
+        if target is None:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            candidates = toolbox_ops.collect_files(
+                target["root"], target["mode"], target["pattern"],
+                target["recursive"],
+            )
+        except Exception as exc:
+            QApplication.restoreOverrideCursor()
+            self._warn(str(exc))
+            return
+        QApplication.restoreOverrideCursor()
+        if not candidates:
+            QMessageBox.information(
+                self,
+                I18n.tr("toolbox.clean.exclude_title"),
+                I18n.tr("toolbox.clean.no_match"),
+            )
+            return
+        dialog = _ExcludeDialog(target["root"], candidates, self._excluded, self)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        self._excluded = set(dialog.excluded_paths())
+        self._update_excluded_label()
 
     def _preview(self):
         options = self._collect_options()
@@ -382,9 +628,9 @@ class _CleanTab(QWidget):
     def _set_busy(self, busy: bool):
         for widget in (
             self.folder_edit, self.browse_btn, self.mode_combo,
-            self.pattern_edit, self.recursive_chk, self.strip_chk,
-            self.replace_chk, self.tab_width_combo, self.preview_btn,
-            self.apply_btn,
+            self.pattern_edit, self.recursive_chk, self.exclude_btn,
+            self.strip_chk, self.replace_chk, self.tab_width_combo,
+            self.preview_btn, self.apply_btn,
         ):
             widget.setEnabled(not busy)
         if not busy:

@@ -1,4 +1,5 @@
 """任务工作台：列表、看板、日历三种视图，支持筛选、批量操作与撤销。"""
+import json
 from datetime import date, datetime, timedelta
 
 from PySide6.QtCore import (
@@ -243,7 +244,11 @@ class _BoardCard(ClickableFrame):
         if (event.pos() - self._press_pos).manhattanLength() < 8:
             return
         mime = QMimeData()
-        mime.setData(TASK_MIME, str(self.task.get("_index", -1)).encode("ascii"))
+        payload = json.dumps({
+            "path": self.task.get("path", ""),
+            "index": self.task.get("_index", -1),
+        })
+        mime.setData(TASK_MIME, payload.encode("utf-8"))
         drag = QDrag(self)
         drag.setMimeData(mime)
         drag.exec(Qt.MoveAction)
@@ -252,7 +257,7 @@ class _BoardCard(ClickableFrame):
 class _BoardColumn(QFrame):
     """看板的一列：按状态收卡片，接受拖拽改状态。"""
 
-    task_dropped = Signal(int)
+    task_dropped = Signal(dict)
     task_opened = Signal(dict)
 
     def __init__(self, status: str, parent=None):
@@ -312,14 +317,23 @@ class _BoardColumn(QFrame):
     def dropEvent(self, event):  # noqa: N802
         if not event.mimeData().hasFormat(TASK_MIME):
             return
-        raw = bytes(event.mimeData().data(TASK_MIME)).decode("ascii", "ignore")
+        raw = bytes(event.mimeData().data(TASK_MIME)).decode("utf-8", "ignore")
         try:
-            index = int(raw)
-        except ValueError:
+            data = json.loads(raw)
+        except (ValueError, TypeError):
+            return
+        if not isinstance(data, dict):
+            return
+        try:
+            index = int(data.get("index", -1))
+        except (ValueError, TypeError):
             return
         event.acceptProposedAction()
         if index >= 0:
-            self.task_dropped.emit(index)
+            self.task_dropped.emit({
+                "path": str(data.get("path", "")),
+                "_index": index,
+            })
 
 
 # ---------------------------------------------------------------------------
@@ -399,8 +413,8 @@ class TasksPage(QWidget):
     # ------------------------------------------------------------------
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(28, 24, 28, 24)
-        root.setSpacing(16)
+        root.setContentsMargins(28, 16, 28, 16)
+        root.setSpacing(10)
 
         header = PageHeader(I18n.tr("tasks.title"), I18n.tr("tasks.subtitle"))
         quick = QPushButton(I18n.tr("tasks.action.quick_add"))
@@ -427,7 +441,7 @@ class TasksPage(QWidget):
 
     def _build_toolbar(self) -> QVBoxLayout:
         toolbar = QVBoxLayout()
-        toolbar.setSpacing(10)
+        toolbar.setSpacing(6)
 
         top = QHBoxLayout()
         top.setSpacing(8)
@@ -450,6 +464,7 @@ class TasksPage(QWidget):
 
         self._cmb_week = QComboBox()
         self._cmb_week.setMinimumWidth(168)
+        self._cmb_week.setToolTip(I18n.tr("tasks.week.tooltip"))
         self._cmb_week.currentIndexChanged.connect(self._on_week_changed)
         top.addWidget(self._cmb_week)
 
@@ -470,29 +485,33 @@ class TasksPage(QWidget):
 
         filters = QHBoxLayout()
         filters.setSpacing(8)
-        self._cmb_status = self._make_filter_combo(110)
-        self._cmb_status.addItem(I18n.tr("tasks.filter.all"), "")
+        self._cmb_status = self._make_filter_combo(128)
+        self._cmb_status.addItem(I18n.tr("tasks.filter.all_status"), "")
+        self._cmb_status.setToolTip(I18n.tr("tasks.filter.tip.status"))
         for status in STATUS_OPTIONS:
             self._cmb_status.addItem(
                 f"{status} {status_label(status)}", status
             )
         filters.addWidget(self._cmb_status)
 
-        self._cmb_priority = self._make_filter_combo(100)
-        self._cmb_priority.addItem(I18n.tr("tasks.filter.all"), "")
+        self._cmb_priority = self._make_filter_combo(128)
+        self._cmb_priority.addItem(I18n.tr("tasks.filter.all_priority"), "")
+        self._cmb_priority.setToolTip(I18n.tr("tasks.filter.tip.priority"))
         for priority in PRIORITY_OPTIONS:
             if priority:
                 self._cmb_priority.addItem(priority, priority)
         self._cmb_priority.addItem(I18n.tr("task.priority.none"), "__none__")
         filters.addWidget(self._cmb_priority)
 
-        self._cmb_tag = self._make_filter_combo(110)
-        self._cmb_tag.addItem(I18n.tr("tasks.filter.all"), "")
+        self._cmb_tag = self._make_filter_combo(128)
+        self._cmb_tag.addItem(I18n.tr("tasks.filter.all_tag"), "")
+        self._cmb_tag.setToolTip(I18n.tr("tasks.filter.tip.tag"))
         filters.addWidget(self._cmb_tag)
 
-        self._cmb_time = self._make_filter_combo(110)
+        self._cmb_time = self._make_filter_combo(128)
+        self._cmb_time.setToolTip(I18n.tr("tasks.filter.tip.time"))
         for key, text_key in (
-            ("all", "tasks.filter.all"),
+            ("all", "tasks.filter.all_time"),
             ("overdue", "tasks.filter.overdue"),
             ("today", "tasks.filter.today"),
             ("week", "tasks.filter.week"),
@@ -553,6 +572,8 @@ class TasksPage(QWidget):
             "search": self._ed_search.text(),
         })
         self._s.set("ui.tasks.week", self._week_label or "")
+        if getattr(self, "_table", None) is not None:
+            self._s.set("ui.tasks.name_width", self._table.columnWidth(0))
         self._s.save()
 
     # ---------------- 周次 ----------------
@@ -567,7 +588,7 @@ class TasksPage(QWidget):
         return ""
 
     def _sync_week_options(self):
-        """重建周次下拉，尽量保持上次选择。"""
+        """重建周次下拉，尽量保持上次选择；默认显示本周。"""
         entries = self._service.weeks()
         wanted = self._week_label or self._current_path()
         self._week_entries = entries
@@ -645,21 +666,27 @@ class TasksPage(QWidget):
         self._table.setWordWrap(False)
         self._table.setAlternatingRowColors(True)
         self._table.verticalHeader().setVisible(False)
-        self._table.verticalHeader().setDefaultSectionSize(38)
+        self._table.verticalHeader().setDefaultSectionSize(30)
         self._table.doubleClicked.connect(self._open_row)
         self._table.setContextMenuPolicy(Qt.CustomContextMenu)
         self._table.customContextMenuRequested.connect(self._show_row_menu)
 
         header = self._table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setMinimumSectionSize(48)
+        header.setSectionResizeMode(0, QHeaderView.Interactive)
         for col in (1, 2):
             header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
         for col in (3, 4, 5):
             header.setSectionResizeMode(col, QHeaderView.Interactive)
         header.setSectionResizeMode(6, QHeaderView.Stretch)
-        self._table.setColumnWidth(3, 140)
+        try:
+            name_width = int(self._s.get("ui.tasks.name_width", 360) or 360)
+        except (TypeError, ValueError):
+            name_width = 360
+        self._table.setColumnWidth(0, max(160, name_width))
+        self._table.setColumnWidth(3, 120)
         self._table.setColumnWidth(4, 100)
-        self._table.setColumnWidth(5, 80)
+        self._table.setColumnWidth(5, 72)
 
         self._column_visible = self._load_column_state()
         self._apply_column_visibility()
@@ -679,7 +706,8 @@ class TasksPage(QWidget):
         layout.addWidget(self._list_stack, 1)
 
         footer = QHBoxLayout()
-        footer.setSpacing(8)
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.setSpacing(6)
         footer.addStretch()
         self._undo_btn = QPushButton(I18n.tr("tasks.action.undo"))
         self._undo_btn.setProperty("role", "ghost")
@@ -704,7 +732,7 @@ class TasksPage(QWidget):
         for status in _BOARD_STATUSES:
             column = _BoardColumn(status)
             column.task_dropped.connect(
-                lambda index, s=status: self._move_to_status(index, s)
+                lambda task, s=status: self._set_status_tasks([task], s)
             )
             column.task_opened.connect(self._edit_task)
             layout.addWidget(column, 1)
@@ -828,7 +856,7 @@ class TasksPage(QWidget):
         current = self._cmb_tag.currentData()
         self._cmb_tag.blockSignals(True)
         self._cmb_tag.clear()
-        self._cmb_tag.addItem(I18n.tr("tasks.filter.all"), "")
+        self._cmb_tag.addItem(I18n.tr("tasks.filter.all_tag"), "")
         for tag in tags:
             self._cmb_tag.addItem(tag, tag)
         idx = self._cmb_tag.findData(current) if current else 0
@@ -915,9 +943,6 @@ class TasksPage(QWidget):
     def _selected_tasks(self) -> list:
         return [self._model.task_at(row) for row in self._selected_rows()]
 
-    def _selected_indices(self) -> list:
-        return [t.get("_index") for t in self._selected_tasks() if t.get("_index") is not None]
-
     def _on_selection_changed(self, *_args):
         count = len(self._selected_rows())
         self._batch_bar.setVisible(count > 0 and self._view_mode == "list")
@@ -940,9 +965,9 @@ class TasksPage(QWidget):
         if chosen is act_edit:
             self._edit_task(task)
         elif chosen is act_done:
-            self._set_status([task.get("_index")], "✅")
+            self._set_status_tasks([task], "✅")
         elif chosen is act_delete:
-            self._delete_indices([task.get("_index")])
+            self._delete_tasks([task])
 
     def _open_row(self, index: QModelIndex):
         task = self._model.task_at(index.row())
@@ -1082,43 +1107,54 @@ class TasksPage(QWidget):
         self._calendar.setSelectedDate(QDate(day.year, day.month, day.day))
         self._render_calendar_day()
 
-    def _set_status(self, indices, status: str):
-        indices = [i for i in indices if i is not None]
-        if not indices:
-            return
-        self._service.set_status(indices, status, path=self._current_path())
+    def _group_by_path(self, tasks: list) -> dict:
+        """按任务所属周文件分组，兼容「全部任务」跨周视图的批量操作。"""
+        groups = {}
+        for task in tasks:
+            index = task.get("_index")
+            if index is None:
+                continue
+            path = task.get("path") or self._current_path()
+            groups.setdefault(path, []).append(index)
+        return groups
+
+    def _set_status_tasks(self, tasks, status: str):
+        for path, indices in self._group_by_path(tasks).items():
+            self._service.set_status(indices, status, path=path)
 
     def _batch_status(self, status: str):
-        self._set_status(self._selected_indices(), status)
+        self._set_status_tasks(self._selected_tasks(), status)
 
     def _batch_deadline(self):
-        indices = self._selected_indices()
-        if not indices:
+        tasks = self._selected_tasks()
+        groups = self._group_by_path(tasks)
+        if not groups:
             return
-        dialog = _DeadlineDialog(len(indices), self)
+        count = sum(len(indices) for indices in groups.values())
+        dialog = _DeadlineDialog(count, self)
         if dialog.exec() != QDialog.Accepted:
             return
-        self._service.set_deadline(
-            indices, dialog.result_deadline, path=self._current_path()
-        )
-
-    def _move_to_status(self, index: int, status: str):
-        self._set_status([index], status)
+        for path, indices in groups.items():
+            self._service.set_deadline(
+                indices, dialog.result_deadline, path=path
+            )
 
     def _batch_delete(self):
-        self._delete_indices(self._selected_indices())
+        self._delete_tasks(self._selected_tasks())
 
-    def _delete_indices(self, indices):
-        indices = [i for i in indices if i is not None]
-        if not indices:
+    def _delete_tasks(self, tasks):
+        groups = self._group_by_path(tasks)
+        if not groups:
             return
+        count = sum(len(indices) for indices in groups.values())
         reply = QMessageBox.question(
             self, I18n.tr("tasks.batch.delete"),
-            I18n.tr("tasks.batch.delete_confirm", count=len(indices)),
+            I18n.tr("tasks.batch.delete_confirm", count=count),
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         )
         if reply == QMessageBox.Yes:
-            self._service.remove(indices, path=self._current_path())
+            for path, indices in groups.items():
+                self._service.remove(indices, path=path)
 
     def _on_undo(self):
         self._service.undo()

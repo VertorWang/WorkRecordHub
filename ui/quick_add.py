@@ -20,16 +20,22 @@ _CN_DATE = re.compile(r"^(\d{1,2})月(\d{1,2})[日号]?$")
 _DAYS_LATER = re.compile(r"^(\d{1,3})天后?$")
 _WEEKS_LATER = re.compile(r"^(\d{1,2})周(?:后|以后)$")
 _STRIP_CHARS = "，,。.;；、"
+_DEFAULT_STATUS = "🔵"
+_STATUS_KEYS = {
+    "⏳": "todo", "🔵": "doing", "⏸": "pause",
+    "🔴": "blocked", "✅": "done", "❌": "canceled",
+}
 
 
 def parse_quick_input(text: str, today: date = None) -> dict:
-    """解析一行输入，返回 {name, deadline, tags, priority}。
+    """解析一行输入，返回 {name, deadline, status, tags, priority}。
 
     支持的写法:
       - 日期: 今天 / 明天 / 后天 / 周五 / 星期五 / 下周一 / 下周三 / 月底 /
         12-25 / 2026-12-25 / 12月25日 / 3天后 / 2周后
       - 标签: #前端 #bug
       - 优先级: !P0 !p1 !P2
+    未指定日期时默认次日截止，状态默认为进行中。
     """
     today = today or date.today()
     raw = (text or "").strip()
@@ -58,9 +64,12 @@ def parse_quick_input(text: str, today: date = None) -> dict:
     name = " ".join(name_parts).strip()
     if not name:
         name = raw
+    if not deadline:
+        deadline = (today + timedelta(days=1)).isoformat()
     return {
         "name": name,
         "deadline": deadline,
+        "status": _DEFAULT_STATUS,
         "tags": ", ".join(tags),
         "priority": priority,
     }
@@ -188,6 +197,8 @@ class QuickAddDialog(QDialog):
             parts.append(I18n.tr("quick.deadline", date=data["deadline"]))
         else:
             parts.append(I18n.tr("quick.no_date"))
+        status_key = _STATUS_KEYS.get(data.get("status"), "todo")
+        parts.append(I18n.tr("quick.status", status=I18n.tr("task.status." + status_key)))
         if data["tags"]:
             parts.append(I18n.tr("quick.tags", tags=data["tags"]))
         if data["priority"]:
