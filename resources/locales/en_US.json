@@ -410,6 +410,7 @@
   "tasks.col.tags": "Tags",
   "tasks.col.deadline": "Due",
   "tasks.col.estimate": "Estimate",
+  "tasks.col.end_time": "Done",
   "tasks.col.remark": "Notes",
   "tasks.empty.title": "No matching tasks",
   "tasks.empty.hint": "Adjust the filters, or press Ctrl+N to quick add",

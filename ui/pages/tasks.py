@@ -46,9 +46,10 @@ _STATUS_RANK = {status: i for i, status in enumerate(STATUS_OPTIONS)}
 _COLUMNS = [
     ("name", "tasks.col.name", Qt.AlignLeft | Qt.AlignVCenter),
     ("status", "tasks.col.status", Qt.AlignCenter),
+    ("deadline", "tasks.col.deadline", Qt.AlignCenter),
+    ("end_time", "tasks.col.end_time", Qt.AlignCenter),
     ("priority", "tasks.col.priority", Qt.AlignCenter),
     ("tags", "tasks.col.tags", Qt.AlignLeft | Qt.AlignVCenter),
-    ("deadline", "tasks.col.deadline", Qt.AlignCenter),
     ("estimate", "tasks.col.estimate", Qt.AlignCenter),
     ("remark", "tasks.col.remark", Qt.AlignLeft | Qt.AlignVCenter),
 ]
@@ -162,6 +163,8 @@ class TaskTableModel(QAbstractTableModel):
             return task.get("deadline") or "—"
         if key == "estimate":
             return task.get("estimate") or "—"
+        if key == "end_time":
+            return (task.get("end_time") or "")[:10] or "—"
         if key == "remark":
             return task.get("remark") or ""
         return ""
@@ -224,6 +227,11 @@ class _BoardCard(ClickableFrame):
             tag_label = QLabel(tags)
             tag_label.setObjectName("Muted")
             meta.addWidget(tag_label, 1)
+        end_time = (task.get("end_time") or "").strip()
+        if end_time:
+            end_label = QLabel(f"✓ {end_time[:10]}")
+            end_label.setObjectName("Muted")
+            meta.addWidget(end_label)
         meta.addStretch()
         layout.addLayout(meta)
 
@@ -674,19 +682,21 @@ class TasksPage(QWidget):
         header = self._table.horizontalHeader()
         header.setMinimumSectionSize(48)
         header.setSectionResizeMode(0, QHeaderView.Interactive)
-        for col in (1, 2):
-            header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
-        for col in (3, 4, 5):
+        # 列顺序: 0名称 1状态 2截止 3完成时间 4优先级 5标签 6耗时 7备注
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        for col in (2, 3, 4, 5, 6):
             header.setSectionResizeMode(col, QHeaderView.Interactive)
-        header.setSectionResizeMode(6, QHeaderView.Stretch)
+        header.setSectionResizeMode(7, QHeaderView.Stretch)
         try:
             name_width = int(self._s.get("ui.tasks.name_width", 360) or 360)
         except (TypeError, ValueError):
             name_width = 360
         self._table.setColumnWidth(0, max(160, name_width))
-        self._table.setColumnWidth(3, 120)
-        self._table.setColumnWidth(4, 100)
-        self._table.setColumnWidth(5, 72)
+        self._table.setColumnWidth(2, 100)
+        self._table.setColumnWidth(3, 100)
+        self._table.setColumnWidth(4, 72)
+        self._table.setColumnWidth(5, 120)
+        self._table.setColumnWidth(6, 72)
 
         self._column_visible = self._load_column_state()
         self._apply_column_visibility()
@@ -931,6 +941,11 @@ class TasksPage(QWidget):
         name = ElidedLabel(task.get("name") or I18n.tr("task.unnamed"))
         name.setObjectName("TaskName")
         layout.addWidget(name, 1)
+        end_time = (task.get("end_time") or "").strip()
+        if end_time:
+            end_label = QLabel(end_time[:10])
+            end_label.setObjectName("Muted")
+            layout.addWidget(end_label)
         row.clicked.connect(lambda t=task: self._edit_task(t))
         return row
 

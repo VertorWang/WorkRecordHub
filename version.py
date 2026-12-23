@@ -2,7 +2,7 @@
 
 APP_NAME = "WorkRecordHub"
 APP_NAME_ZH = "工作笔记助手"
-__version__ = "1.9.0"
+__version__ = "1.9.1"
 
 
 def get_version() -> str:
