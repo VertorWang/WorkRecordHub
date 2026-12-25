@@ -5,12 +5,14 @@ from datetime import date, datetime, timedelta
 from PySide6.QtCore import (
     QAbstractTableModel, QDate, QMimeData, QModelIndex, QPoint, Qt, Signal,
 )
-from PySide6.QtGui import QColor, QDrag, QTextCharFormat
+from PySide6.QtGui import (
+    QColor, QDrag, QKeySequence, QShortcut, QTextCharFormat,
+)
 from PySide6.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QCalendarWidget, QComboBox, QDateEdit,
-    QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QMenu, QMessageBox, QPushButton, QScrollArea, QStackedWidget,
-    QTableView, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QButtonGroup, QCalendarWidget, QComboBox,
+    QDateEdit, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QHeaderView,
+    QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QScrollArea,
+    QStackedWidget, QTableView, QVBoxLayout, QWidget,
 )
 
 from config.i18n import I18n
@@ -196,6 +198,8 @@ class _BoardCard(ClickableFrame):
         super().__init__(parent)
         self.task = task
         self._press_pos = QPoint()
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._show_context_menu)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 8, 10, 8)
         layout.setSpacing(6)
@@ -260,6 +264,35 @@ class _BoardCard(ClickableFrame):
         drag = QDrag(self)
         drag.setMimeData(mime)
         drag.exec(Qt.MoveAction)
+
+    def _show_context_menu(self, pos: QPoint):
+        menu = QMenu(self)
+        act_copy = menu.addAction(I18n.tr("tasks.action.copy"))
+        act_paste = menu.addAction(I18n.tr("tasks.action.paste"))
+        chosen = menu.exec(self.mapToGlobal(pos))
+        if chosen is act_copy:
+            QApplication.clipboard().setText(
+                self.task.get("name") or I18n.tr("task.unnamed")
+            )
+        elif chosen is act_paste:
+            self._paste_new_task()
+
+    def _paste_new_task(self):
+        text = QApplication.clipboard().text().strip()
+        if not text:
+            return
+        page = self._find_tasks_page()
+        if page is not None:
+            page._paste_as_new_task(text)
+
+    def _find_tasks_page(self):
+        """向上遍历父控件，找到 TasksPage 实例。"""
+        widget = self.parentWidget()
+        while widget is not None:
+            if isinstance(widget, TasksPage):
+                return widget
+            widget = widget.parentWidget()
+        return None
 
 
 class _BoardColumn(QFrame):
@@ -730,6 +763,12 @@ class TasksPage(QWidget):
         layout.addLayout(footer)
 
         self._table.selectionModel().selectionChanged.connect(self._on_selection_changed)
+        self._shortcut_copy = QShortcut(QKeySequence.Copy, self._table)
+        self._shortcut_copy.setContext(Qt.WidgetWithChildrenShortcut)
+        self._shortcut_copy.activated.connect(self._copy_selected_task_name)
+        self._shortcut_paste = QShortcut(QKeySequence.Paste, self._table)
+        self._shortcut_paste.setContext(Qt.WidgetWithChildrenShortcut)
+        self._shortcut_paste.activated.connect(self._paste_from_clipboard)
         return page
 
     # ---------------- 看板 ----------------
@@ -946,6 +985,10 @@ class TasksPage(QWidget):
             end_label = QLabel(end_time[:10])
             end_label.setObjectName("Muted")
             layout.addWidget(end_label)
+        row.setContextMenuPolicy(Qt.CustomContextMenu)
+        row.customContextMenuRequested.connect(
+            lambda pos, t=task, r=row: self._show_calendar_row_menu(t, r, pos)
+        )
         row.clicked.connect(lambda t=task: self._edit_task(t))
         return row
 
@@ -972,17 +1015,71 @@ class TasksPage(QWidget):
             self._table.selectRow(row)
         task = self._model.task_at(row)
         menu = QMenu(self)
-        act_edit = menu.addAction(I18n.tr("task.viewer.update"))
+        act_copy = menu.addAction(I18n.tr("tasks.action.copy"))
+        act_paste = menu.addAction(I18n.tr("tasks.action.paste"))
         menu.addSeparator()
+        act_edit = menu.addAction(I18n.tr("task.viewer.update"))
         act_done = menu.addAction(I18n.tr("tasks.batch.finish"))
         act_delete = menu.addAction(I18n.tr("tasks.batch.delete"))
         chosen = menu.exec(self._table.viewport().mapToGlobal(pos))
-        if chosen is act_edit:
+        if chosen is act_copy:
+            self._copy_task_name(task)
+        elif chosen is act_paste:
+            self._paste_from_clipboard()
+        elif chosen is act_edit:
             self._edit_task(task)
         elif chosen is act_done:
             self._set_status_tasks([task], "✅")
         elif chosen is act_delete:
             self._delete_tasks([task])
+
+    def _copy_task_name(self, task: dict):
+        name = task.get("name") or I18n.tr("task.unnamed")
+        QApplication.clipboard().setText(name)
+
+    def _copy_selected_task_name(self):
+        rows = self._selected_rows()
+        if not rows:
+            return
+        self._copy_task_name(self._model.task_at(rows[0]))
+
+    def _paste_from_clipboard(self):
+        text = QApplication.clipboard().text().strip()
+        if not text:
+            QMessageBox.information(
+                self, I18n.tr("tasks.action.paste"),
+                I18n.tr("tasks.paste.empty"),
+            )
+            return
+        self._paste_as_new_task(text)
+
+    def _paste_as_new_task(self, name: str):
+        """把剪贴板文本预填为新任务名，弹出编辑框让用户补全其他字段。"""
+        from ui.dialogs.task_dialogs import TaskEditDialog
+        path = self._target_add_path()
+        if not path:
+            return
+        dialog = TaskEditDialog("add", task={"name": name}, parent=self.window())
+        if dialog.exec() != QDialog.Accepted:
+            return
+        try:
+            self._service.add(path=path, **dialog.result_data)
+        except Exception as exc:
+            QMessageBox.warning(self, I18n.tr("error.title"), str(exc))
+
+    def _show_calendar_row_menu(self, task: dict, row: QWidget, pos: QPoint):
+        menu = QMenu(self)
+        act_copy = menu.addAction(I18n.tr("tasks.action.copy"))
+        act_paste = menu.addAction(I18n.tr("tasks.action.paste"))
+        menu.addSeparator()
+        act_edit = menu.addAction(I18n.tr("task.viewer.update"))
+        chosen = menu.exec(row.mapToGlobal(pos))
+        if chosen is act_copy:
+            self._copy_task_name(task)
+        elif chosen is act_paste:
+            self._paste_from_clipboard()
+        elif chosen is act_edit:
+            self._edit_task(task)
 
     def _open_row(self, index: QModelIndex):
         task = self._model.task_at(index.row())
